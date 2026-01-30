@@ -5,10 +5,11 @@ import subprocess
 import datetime
 
 from skimage import io
-from scipy.misc import imresize
+from PIL import Image
+import numpy as np
 
 from multiprocessing import Pool
-from pytube import YouTube
+import yt_dlp
 from time import sleep
 
 class Data:
@@ -58,7 +59,7 @@ def process(data, seq_id, videoname, output_root):
         image = io.imread(pngname)
         if int(image.shape[1]/2) < 500:
             break
-        image = imresize(image, (int(image.shape[0]/2), int(image.shape[1]/2)), interp='bilinear')
+        image = np.array(Image.fromarray(image).resize((int(image.shape[1]/2), int(image.shape[0]/2)), resample=Image.BILINEAR))
         io.imsave(pngname, image)
         
         # In my case, the same issue happened.
@@ -79,7 +80,7 @@ class DataDownloader:
         print("[INFO] Loading data list ... ",end='')
         self.dataroot = dataroot
         self.list_seqnames = sorted(glob.glob(dataroot + '/*.txt'))
-        self.output_root = './dataset/' + mode + '/'
+        self.output_root = '/run/user/1000/gvfs/sftp:host=192.168.55.1/mnt/nova_ssd/YechanKim/re10k/' + mode + '/'
         self.mode =  mode
 
         self.isDone = False
@@ -87,7 +88,7 @@ class DataDownloader:
             os.makedirs(self.output_root)
         else:
             print("[INFO] The output dir has already existed.")
-            self.isDone = True
+            self.isDone = False
 
         self.list_data = []
         if not self.isDone:
@@ -130,11 +131,22 @@ class DataDownloader:
         for global_count, data in enumerate(self.list_data):
             print("[INFO] Downloading {} ".format(data.url))
             try :
-                # sometimes this fails because of known issues of pytube and unknown factors
-                yt = YouTube(data.url)
-                stream = yt.streams.first()
-                stream.download('./','current_'+mode)
-            except :
+                # Use yt-dlp instead of pytube
+                ydl_opts = {
+                    'outtmpl': f'current_{self.mode}.%(ext)s',
+                    'format': 'best[ext=mp4]/best', # Prefer MP4 for compatibility
+                    'noplaylist': True,
+                    'quiet': True,
+                    'js_runtimes': {
+                        'node': {
+                            'path': '/home/yechan/anaconda3/bin/node'
+                        }
+                    },
+                }
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl.download([data.url])
+            except Exception as e:
+                print(f"[ERROR] Download failed: {e}")
                 failure_log = open('failed_videos_'+mode+'.txt', 'a')
                 for seqname in data.list_seqnames:
                     failure_log.writelines(seqname + '\n')
