@@ -3,6 +3,8 @@ import sys
 import glob
 import subprocess
 import datetime
+import shutil
+import time
 
 from skimage import io
 from PIL import Image
@@ -11,6 +13,7 @@ import numpy as np
 from multiprocessing import Pool
 import yt_dlp
 from time import sleep
+from tqdm import tqdm
 
 class Data:
     def __init__(self, url, seqname, list_timestamps):
@@ -27,6 +30,24 @@ class Data:
 
     def __len__(self):
         return len(self.list_seqnames)
+
+
+def find_node_path():
+    """Automatically find the node executable path."""
+    node_path = shutil.which('node')
+    if node_path:
+        return node_path
+    # Fallback: check common locations
+    common_paths = [
+        '/usr/bin/node',
+        '/usr/local/bin/node',
+        os.path.expanduser('~/anaconda3/bin/node'),
+        os.path.expanduser('~/miniconda3/bin/node'),
+    ]
+    for path in common_paths:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
 
 
 def process(data, seq_id, videoname, output_root):
@@ -49,7 +70,7 @@ def process(data, seq_id, videoname, output_root):
 
     # extract frames from a video
     for idx, str_timestamp in enumerate(list_str_timestamps):
-        command = 'ffmpeg -ss '+str_timestamp+' -i '+videoname+' -vframes 1 -f image2 '+output_root+seqname+'/'+str(data.list_list_timestamps[seq_id][idx])+'.png'
+        command = 'ffmpeg -loglevel error -ss '+str_timestamp+' -i '+videoname+' -vframes 1 -f image2 '+output_root+seqname+'/'+str(data.list_list_timestamps[seq_id][idx])+'.png'
         # print("current command is {}".format(command))
         os.system(command)
 
@@ -80,7 +101,7 @@ class DataDownloader:
         print("[INFO] Loading data list ... ",end='')
         self.dataroot = dataroot
         self.list_seqnames = sorted(glob.glob(dataroot + '/*.txt'))
-        self.output_root = '/run/user/1000/gvfs/sftp:host=192.168.55.1/mnt/nova_ssd/YechanKim/re10k/' + mode + '/'
+        self.output_root = './dataset/' + mode + '/'
         self.mode =  mode
 
         self.isDone = False
@@ -127,9 +148,25 @@ class DataDownloader:
 
     def Run(self):
         print("[INFO] Start downloading {} movies".format(len(self.list_data)))
+        
+        # Auto-detect node path
+        node_path = find_node_path()
+        if node_path:
+            print(f"[INFO] Found node at: {node_path}")
+        else:
+            print("[WARNING] Node not found. yt-dlp may have issues with some videos.")
 
-        for global_count, data in enumerate(self.list_data):
-            print("[INFO] Downloading {} ".format(data.url))
+        total_movies = len(self.list_data)
+        start_time = time.time()
+        
+        # Create progress bar with tqdm
+        pbar = tqdm(enumerate(self.list_data), total=total_movies, 
+                    desc="Downloading", unit="video",
+                    bar_format='{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]',
+                    position=0, leave=True, dynamic_ncols=True)
+        
+        for global_count, data in pbar:
+            pbar.set_postfix_str(f"URL: {data.url[:50]}...")
             try :
                 # Use yt-dlp instead of pytube
                 ydl_opts = {
@@ -137,17 +174,23 @@ class DataDownloader:
                     'format': 'best[ext=mp4]/best', # Prefer MP4 for compatibility
                     'noplaylist': True,
                     'quiet': True,
-                    'js_runtimes': {
-                        'node': {
-                            'path': '/home/yechan/anaconda3/bin/node'
-                        }
-                    },
+                    'no_warnings': True,
+                    'verbose': False,
+                    'noprogress': True,  # Disable yt-dlp progress bar
+                    'progress_hooks': [],  # No progress hooks
                 }
+                # Add node path if found
+                if node_path:
+                    ydl_opts['js_runtimes'] = {
+                        'node': {
+                            'path': node_path
+                        }
+                    }
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     ydl.download([data.url])
             except Exception as e:
-                print(f"[ERROR] Download failed: {e}")
-                failure_log = open('failed_videos_'+mode+'.txt', 'a')
+                tqdm.write(f"[ERROR] Download failed: {e}")
+                failure_log = open('failed_videos_'+self.mode+'.txt', 'a')
                 for seqname in data.list_seqnames:
                     failure_log.writelines(seqname + '\n')
                 failure_log.close()
@@ -157,7 +200,7 @@ class DataDownloader:
 
             videoname_candinate_list = glob.glob('./*')
             for videoname_candinate in videoname_candinate_list:
-                if videoname_candinate.split('.')[-2] == '/current_'+mode:
+                if videoname_candinate.split('.')[-2] == '/current_'+self.mode:
                     videoname = videoname_candinate
 
             if len(data) == 1: # len(data) is len(data.list_seqnames)
